@@ -314,8 +314,27 @@ function renderCart(bump = false) {
   const empty = cart.length === 0;
   $('#cartEmpty').hidden = !empty;
   $('#cartFoot').hidden = empty;
-  $('#cartTotal').textContent = (hasFrom ? 'desde ' : '') + money(total);
   if (empty) showCartView();
+  else renderTotals();
+}
+
+/* Totales del pie del carrito: en el paso de pago suma el envío */
+function renderTotals() {
+  const { total, hasFrom } = cartTotals();
+  const from = hasFrom ? 'desde ' : '';
+  const inCheckout = !form.hidden;
+  const delivery = inCheckout && isDelivery();
+  const shipPrice = delivery && shipping && shipping.ok ? shipping.price : 0;
+
+  $('#shipRows').hidden = !delivery;
+  $('#cartSubtotal').textContent = from + money(total);
+  $('#cartShipping').textContent = !shipping ? (mapFailed ? 'A confirmar' : 'Marca en el mapa') : shipping.ok ? money(shipping.price) : 'Fuera de zona';
+  $('#cartTotal').textContent = from + money(total + shipPrice);
+  $('#cartHint').textContent = !inCheckout
+    ? 'El envío se calcula en el siguiente paso según el sector. Coordinamos el pago contigo por WhatsApp.'
+    : delivery
+      ? 'El envío depende del sector marcado en el mapa. Coordinamos el pago contigo por WhatsApp.'
+      : 'Retiro sin costo en Anfión Muñoz 409, Villarrica. Coordinamos el pago contigo por WhatsApp.';
 }
 
 $('#cartItems').addEventListener('click', e => {
@@ -346,30 +365,235 @@ $$('[data-close-cart]').forEach(el => el.addEventListener('click', closeCart));
 
 /* Checkout */
 const form = $('#checkoutView');
+const isDelivery = () => form.elements.entrega.value === 'Despacho a domicilio';
+
 function showCartView() {
   $('#cartView').hidden = false; form.hidden = true;
   $('#checkoutBtn').hidden = false; $('#sendOrder').hidden = true;
   $('#cartTitle').textContent = 'Tu carrito';
+  renderTotals();
 }
 function showCheckoutView() {
   $('#cartView').hidden = true; form.hidden = false;
   $('#checkoutBtn').hidden = true; $('#sendOrder').hidden = false;
   $('#cartTitle').textContent = 'Finalizar pedido';
+  syncDateLimits();
+  syncDeliveryFields();
   form.querySelector('input').focus();
 }
 $('#checkoutBtn').addEventListener('click', showCheckoutView);
 $('#backToCart').addEventListener('click', showCartView);
 
-const dateInput = form.elements.fecha;
-const today = new Date();
-dateInput.min = new Date(today.getTime() - today.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
-
 function syncDeliveryFields() {
-  const delivery = form.elements.entrega.value === 'Despacho a domicilio';
+  const delivery = isDelivery();
   $('#deliveryFields').hidden = !delivery;
   form.elements.direccion.required = delivery;
+  if (delivery && !form.hidden) initShipMap();
+  renderTotals();
 }
-form.addEventListener('change', e => { if (e.target.name === 'entrega') syncDeliveryFields(); });
+form.addEventListener('change', e => {
+  if (e.target.name === 'entrega') syncDeliveryFields();
+  if (e.target.name === 'fecha') syncHours();
+});
+
+/* ---------- Fecha y horario (9:00 a 20:00, cada 30 minutos) ---------- */
+const dateInput = form.elements.fecha;
+const horaSel = form.elements.hora;
+const OPEN_MIN = 9 * 60, CLOSE_MIN = 20 * 60, STEP_MIN = 30;
+const LEAD_MIN = 4 * 60; // margen de preparación para pedidos del mismo día
+const pad = n => String(n).padStart(2, '0');
+const localISO = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+
+for (let m = OPEN_MIN; m <= CLOSE_MIN; m += STEP_MIN) {
+  const v = `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
+  horaSel.add(new Option(`${v} hrs`, v));
+}
+
+function syncDateLimits() {
+  const now = new Date();
+  const min = new Date(now);
+  // Si con el margen de preparación ya no alcanza ningún horario hoy, se parte desde mañana
+  if (now.getHours() * 60 + now.getMinutes() + LEAD_MIN > CLOSE_MIN) min.setDate(min.getDate() + 1);
+  dateInput.min = localISO(min);
+  syncHours();
+}
+
+function syncHours() {
+  const now = new Date();
+  const isToday = dateInput.value === localISO(now);
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  let available = 0;
+  [...horaSel.options].forEach(o => {
+    if (!o.value) return;
+    const [h, m] = o.value.split(':').map(Number);
+    const past = isToday && h * 60 + m < nowMin + LEAD_MIN;
+    o.disabled = past;
+    o.hidden = past;
+    if (!past) available++;
+  });
+  if (horaSel.selectedOptions[0] && horaSel.selectedOptions[0].disabled) horaSel.value = '';
+  $('#horaNote').textContent = isToday && !available
+    ? 'Para hoy ya no quedan horarios disponibles. Elige otra fecha.'
+    : isToday || !dateInput.value
+      ? 'Entregas y retiros entre 9:00 y 20:00 hrs. Para pedidos del mismo día necesitamos 4 horas de preparación.'
+      : 'Entregas y retiros entre 9:00 y 20:00 hrs.';
+}
+syncDateLimits();
+
+/* ---------- Mapa y costo de envío ---------- */
+const LEAFLET = {
+  css: 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css',
+  js: 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js',
+};
+let leafletLoading = null;
+let shipMap = null, shipMarker = null;
+let shipping = null;   // { ok, price, name, lat, lng }
+let mapFailed = false;
+
+function loadLeaflet() {
+  if (window.L) return Promise.resolve(window.L);
+  if (leafletLoading) return leafletLoading;
+  leafletLoading = new Promise((resolve, reject) => {
+    const css = document.createElement('link');
+    css.rel = 'stylesheet'; css.href = LEAFLET.css;
+    document.head.appendChild(css);
+    const s = document.createElement('script');
+    s.src = LEAFLET.js;
+    s.onload = () => resolve(window.L);
+    s.onerror = () => { leafletLoading = null; reject(new Error('leaflet')); };
+    document.head.appendChild(s);
+  });
+  return leafletLoading;
+}
+
+const PIN_SVG = '<svg viewBox="0 0 32 42" width="32" height="42" aria-hidden="true"><path d="M16 41s13-14.2 13-24.5A13 13 0 0 0 3 16.5C3 26.8 16 41 16 41Z" fill="#9b4f5d" stroke="#fdf8f4" stroke-width="2"/><circle cx="16" cy="16.5" r="5" fill="#fdf8f4"/></svg>';
+const SHOP_SVG = '<svg viewBox="0 0 28 28" width="28" height="28" aria-hidden="true"><circle cx="14" cy="14" r="12" fill="#4a2c25" stroke="#fdf8f4" stroke-width="2"/><path d="M14 8c-2 0-3.2 1.6-3.2 3.4 0 2.6 3.2 4.6 3.2 4.6s3.2-2 3.2-4.6C17.2 9.6 16 8 14 8Zm0 8v5" stroke="#fdf8f4" stroke-width="1.4" fill="none" stroke-linecap="round"/></svg>';
+
+async function initShipMap() {
+  if (shipMap) { setTimeout(() => shipMap.invalidateSize(), 60); return; }
+  let L;
+  try { L = await loadLeaflet(); } catch {
+    mapFailed = true;
+    $('#shipMap').hidden = true;
+    $('#shipResult').textContent = 'No pudimos cargar el mapa. Escribe tu dirección y te confirmamos el valor del envío por WhatsApp.';
+    renderTotals();
+    return;
+  }
+  if (shipMap) return;
+
+  shipMap = L.map('shipMap', { scrollWheelZoom: false, zoomSnap: 0.5 }).setView(ZONAS.SHOP, 13);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>',
+  }).addTo(shipMap);
+
+  // Capa de colores: pinta cada punto con el precio de su sector
+  const ZoneLayer = L.GridLayer.extend({
+    createTile(coords) {
+      const tile = document.createElement('canvas');
+      const size = this.getTileSize();
+      tile.width = size.x; tile.height = size.y;
+      const g = tile.getContext('2d');
+      const step = 8;
+      g.globalAlpha = 0.33;
+      for (let y = 0; y < size.y; y += step) {
+        for (let x = 0; x < size.x; x += step) {
+          const ll = this._map.unproject([coords.x * size.x + x + step / 2, coords.y * size.y + y + step / 2], coords.z);
+          if (ZONAS.inLake(ll.lat, ll.lng)) continue;
+          const r = ZONAS.shippingFor(ll.lat, ll.lng);
+          if (!r.ok) continue;
+          g.fillStyle = ZONAS.COLORS[r.price] || '#999';
+          g.fillRect(x, y, step, step);
+        }
+      }
+      return tile;
+    },
+  });
+  new ZoneLayer({ minZoom: 9, bounds: L.latLng(ZONAS.SHOP).toBounds(2 * 26000) }).addTo(shipMap);
+
+  L.circle(ZONAS.SHOP, { radius: ZONAS.MAX_KM * 1000, color: '#9b4f5d', weight: 1.5, dashArray: '6 6', fill: false, interactive: false }).addTo(shipMap);
+  L.marker(ZONAS.SHOP, {
+    icon: L.divIcon({ className: 'map-shop', html: SHOP_SVG, iconSize: [28, 28], iconAnchor: [14, 14] }),
+    keyboard: false, title: 'La Pri & la Adele · Anfión Muñoz 409',
+  }).addTo(shipMap);
+
+  shipMap.on('click', e => setShipPoint(e.latlng.lat, e.latlng.lng));
+  if (shipping) setShipPoint(shipping.lat, shipping.lng, true);
+  setTimeout(() => shipMap.invalidateSize(), 60);
+}
+
+function setShipPoint(lat, lng, center) {
+  shipping = { ...ZONAS.shippingFor(lat, lng), lat, lng };
+  if (shipMap) {
+    if (!shipMarker) {
+      shipMarker = L.marker([lat, lng], {
+        draggable: true, autoPan: true, title: 'Lugar de entrega',
+        icon: L.divIcon({ className: 'map-pin', html: PIN_SVG, iconSize: [32, 42], iconAnchor: [16, 41] }),
+      }).addTo(shipMap);
+      shipMarker.on('dragend', () => { const p = shipMarker.getLatLng(); setShipPoint(p.lat, p.lng); });
+    } else {
+      shipMarker.setLatLng([lat, lng]);
+    }
+    if (center) shipMap.setView([lat, lng], Math.max(shipMap.getZoom(), 15));
+  }
+  renderShipResult();
+  renderTotals();
+  $('#formError').textContent = '';
+}
+
+function renderShipResult(note) {
+  const el = $('#shipResult');
+  el.classList.toggle('is-ok', !!(shipping && shipping.ok));
+  el.classList.toggle('is-out', !!(shipping && !shipping.ok));
+  if (!shipping) { el.textContent = note || 'Marca la dirección en el mapa para calcular el envío.'; return; }
+  el.innerHTML = shipping.ok
+    ? `<span class="ship-result__zone"><small>Sector</small>${esc(shipping.name)}</span><strong>${money(shipping.price)}</strong>`
+    : 'Esta ubicación está fuera de nuestra zona de despacho (más de 20 km de Villarrica). Puedes elegir retiro en tienda o escribirnos por WhatsApp.';
+  if (note) el.insertAdjacentHTML('beforeend', `<small class="ship-result__note">${esc(note)}</small>`);
+}
+
+// Buscar la dirección escrita (OpenStreetMap)
+async function geocode(q) {
+  const url = 'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=cl'
+    + '&viewbox=-72.52,-39.08,-71.85,-39.50&bounded=1&q=' + encodeURIComponent(q);
+  const res = await fetch(url, { headers: { 'Accept-Language': 'es' } });
+  const data = await res.json();
+  return data[0] || null;
+}
+
+$('#findAddress').addEventListener('click', async () => {
+  const input = form.elements.direccion;
+  const q = input.value.trim();
+  if (!q) { input.focus(); return; }
+  const btn = $('#findAddress');
+  btn.disabled = true;
+  if (!shipping) $('#shipResult').textContent = 'Buscando la dirección…';
+  try {
+    await initShipMap();
+    if (mapFailed) return;
+    let hit = await geocode(q);
+    if (!hit && !/villarrica|puc[oó]n/i.test(q)) hit = await geocode(q + ', Villarrica');
+    if (hit) {
+      setShipPoint(Number(hit.lat), Number(hit.lon), true);
+      renderShipResult('Revisa que el marcador quede justo en el lugar de entrega; puedes arrastrarlo.');
+    } else {
+      renderShipResult('No encontramos esa dirección. Marca el lugar directamente en el mapa.');
+    }
+  } catch {
+    renderShipResult('No pudimos buscar la dirección. Marca el lugar directamente en el mapa.');
+  } finally {
+    btn.disabled = false;
+  }
+});
+form.elements.direccion.addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); $('#findAddress').click(); }
+});
+
+/* Leyenda de precios */
+$('#shipLegend').innerHTML = ZONAS.PRICE_LIST.map(([name, price]) =>
+  `<li><span class="swatch" style="background:${ZONAS.COLORS[price]}"></span><span>${esc(name)}</span><strong>${money(price)}</strong></li>`
+).join('');
+
 syncDeliveryFields();
 
 function formatDate(iso) {
@@ -379,7 +603,8 @@ function formatDate(iso) {
 
 $('#sendOrder').addEventListener('click', () => {
   const els = form.elements;
-  const required = [els.nombre, els.telefono, els.fecha].concat(els.direccion.required ? [els.direccion] : []);
+  syncDateLimits();
+  const required = [els.nombre, els.telefono, els.fecha, els.hora].concat(els.direccion.required ? [els.direccion] : []);
   let firstBad = null;
   required.forEach(el => {
     const bad = !el.value.trim() || (el.type === 'date' && el.value < el.min);
@@ -391,31 +616,48 @@ $('#sendOrder').addEventListener('click', () => {
     firstBad.focus();
     return;
   }
+
+  const delivery = isDelivery();
+  if (delivery && !mapFailed && (!shipping || !shipping.ok)) {
+    $('#formError').textContent = !shipping
+      ? 'Marca en el mapa el lugar de entrega para calcular el envío.'
+      : 'El lugar marcado está fuera de nuestra zona de despacho. Elige retiro en tienda o escríbenos por WhatsApp.';
+    $('#shipMap').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    return;
+  }
   $('#formError').textContent = '';
 
   const { total, hasFrom } = cartTotals();
+  const from = hasFrom ? 'desde ' : '';
   const lines = cart.map(l => {
     const { p, o, subtotal } = lineInfo(l);
     const opt = p.options.length > 1 ? ` (${o.label})` : '';
     return `• ${l.qty} x ${p.name}${opt} — ${p.from ? 'desde ' : ''}${money(subtotal)}`;
   });
 
-  const delivery = els.entrega.value === 'Despacho a domicilio';
+  const shipKnown = delivery && shipping && shipping.ok;
+  const shipPrice = shipKnown ? shipping.price : 0;
   const msg = [
     'Hola Pri y Adele 🌸 Quiero hacer este pedido:',
     '',
     ...lines,
     '',
-    `Total referencial: ${hasFrom ? 'desde ' : ''}${money(total)}`,
+    ...(delivery ? [
+      `Productos: ${from}${money(total)}`,
+      shipKnown ? `Envío (${shipping.name}): ${money(shipPrice)}` : 'Envío: a confirmar',
+    ] : []),
+    `Total referencial: ${from}${money(total + shipPrice)}`,
     '',
     `Nombre: ${els.nombre.value.trim()}`,
     `Teléfono: ${els.telefono.value.trim()}`,
     `Entrega: ${els.entrega.value}`,
     ...(delivery ? [
-      `Dirección: ${els.direccion.value.trim()}, ${els.comuna.value}`,
+      `Dirección: ${els.direccion.value.trim()}`,
+      ...(shipKnown ? [`Ubicación: https://www.google.com/maps?q=${shipping.lat.toFixed(6)},${shipping.lng.toFixed(6)}`] : []),
       ...(els.recibe.value.trim() ? [`Recibe: ${els.recibe.value.trim()}`] : []),
     ] : []),
     `Fecha: ${formatDate(els.fecha.value)}`,
+    `Horario: ${els.hora.value} hrs`,
     ...(els.tarjeta.value.trim() ? [`Mensaje para la tarjeta: "${els.tarjeta.value.trim()}"`] : []),
     ...(els.notas.value.trim() ? [`Notas: ${els.notas.value.trim()}`] : []),
   ].join('\n');

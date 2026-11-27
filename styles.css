@@ -315,6 +315,45 @@ p { margin: 0 0 1em; }
 .delivery-fields[hidden] { display: none; }
 .form-error { color: #b3261e; font-size: .85rem; min-height: 1em; }
 
+/* Fecha + horario */
+.field-row { display: grid; grid-template-columns: 1.2fr 1fr; gap: 10px; }
+.field-row label { margin-bottom: 4px; }
+.field-note { font-size: .78rem; color: var(--cocoa-soft); margin: 0 0 14px; }
+
+/* Dirección + mapa de despacho */
+.checkout label[for="direccion"] { margin-bottom: 0; }
+.address-row { display: flex; gap: 8px; margin: 6px 0 10px; }
+.address-row input { margin-top: 0 !important; }
+.address-row__btn { padding: .6em 1.1em; flex-shrink: 0; font-size: .85rem; }
+.ship-map { margin-bottom: 16px; }
+.ship-map__map { height: 260px; border-radius: 14px; border: 1px solid var(--rose); overflow: hidden; background: var(--blush); z-index: 0; }
+.ship-map__map[hidden] { display: none; }
+.ship-map__help { font-size: .78rem; color: var(--cocoa-soft); margin: 6px 0 10px; }
+.ship-result { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; padding: 12px 14px; border-radius: 12px; background: #fff; border: 1px dashed var(--rose-mid); font-size: .86rem; color: var(--cocoa-soft); }
+.ship-result.is-ok { border-style: solid; border-color: var(--sage); background: #f3f7f1; color: var(--cocoa); }
+.ship-result.is-out { border-style: solid; border-color: #d9a19b; background: #fbefed; color: #8a2d24; }
+.ship-result__zone { flex: 1; min-width: 0; }
+.ship-result__zone small { display: block; font-size: .7rem; letter-spacing: .12em; text-transform: uppercase; color: var(--cocoa-soft); }
+.ship-result strong { font-family: var(--serif); font-size: 1.5rem; font-weight: 500; font-variant-numeric: lining-nums; }
+.ship-result__note { flex-basis: 100%; font-size: .76rem; color: var(--cocoa-soft); }
+.ship-legend { margin-top: 10px; font-size: .8rem; }
+.ship-legend summary { cursor: pointer; color: var(--cocoa-soft); text-decoration: underline; text-underline-offset: 3px; }
+.ship-legend ul { list-style: none; margin: 10px 0 6px; padding: 0; display: grid; gap: 6px; }
+.ship-legend li { display: grid; grid-template-columns: 14px 1fr auto; gap: 8px; align-items: start; line-height: 1.35; }
+.ship-legend li strong { font-weight: 600; font-variant-numeric: lining-nums tabular-nums; }
+.ship-legend .swatch { width: 14px; height: 14px; border-radius: 4px; margin-top: 1px; opacity: .8; }
+.ship-legend p { color: var(--cocoa-soft); margin: 4px 0 0; }
+.map-pin, .map-shop { background: none; border: 0; }
+.map-pin svg { filter: drop-shadow(0 3px 4px rgba(74, 44, 37, .35)); }
+.ship-map .leaflet-container { font-family: var(--sans); }
+
+/* Desglose de envío en el pie del carrito */
+.drawer__rows { margin: 0 0 8px; display: grid; gap: 4px; font-size: .88rem; }
+.drawer__rows[hidden] { display: none; }
+.drawer__rows div { display: flex; justify-content: space-between; gap: 12px; }
+.drawer__rows dt { color: var(--cocoa-soft); }
+.drawer__rows dd { margin: 0; font-variant-numeric: lining-nums; }
+
 /* ---------- Toast ---------- */
 .toast { position: fixed; left: 50%; bottom: 28px; transform: translate(-50%, 30px); background: var(--cocoa); color: var(--cream); padding: 12px 22px; border-radius: 999px; font-size: .88rem; opacity: 0; pointer-events: none; transition: all .35s; z-index: 120; display: flex; gap: 12px; align-items: center; max-width: calc(100% - 32px); }
 .toast.is-show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
