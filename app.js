@@ -1,7 +1,7 @@
 /* La Pri & la Adele · catálogo y carrito
    Precios referenciales del Catálogo 2026 */
 
-const WHATSAPP = '56994512041';
+const WHATSAPP = '56956175168';
 const FLOWERS = 'Su diseño varía según disponibilidad semanal entre lisianthus, gerberas, girasoles, lilium, rosas, astromelias, ranúnculos y maules.';
 
 const PRODUCTS = [
